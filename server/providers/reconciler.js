@@ -143,12 +143,8 @@ async function loadDriver(platform, credentials, connection) {
         const { createStremioDriver } = await import('./stremio-driver.js')
         return createStremioDriver()
     }
-    if (platform === 'nuvio') {
+        if (platform === 'nuvio') {
         const { createNuvioDriver } = await import('./nuvio-driver.js')
-        const driver = createNuvioDriver({
-            baseUrl: credentials.baseUrl,
-            publishableKey: credentials.publishableKey
-        })
 
         // client-marked expired: skip refresh (cooldown handles repeated auth failures)
         if (connection?.status === 'expired') {
@@ -157,17 +153,18 @@ async function loadDriver(platform, credentials, connection) {
             throw err
         }
 
+        let stored = null
         if (connection?.id) {
             try {
                 const { refreshNuvioToken } = await import('./token-refresh.js')
-                const fresh = await refreshNuvioToken(connection.id, connection.accountId)
-                if (fresh) {
+                stored = await refreshNuvioToken(connection.id, connection.accountId)
+                if (stored) {
                     connection.credentials = {
                         ...connection.credentials,
-                        accessToken: fresh.accessToken,
-                        refreshToken: fresh.refreshToken,
-                        expiresAt: fresh.expiresAt,
-                        profileId: fresh.profileId ?? connection.credentials?.profileId,
+                        accessToken: stored.accessToken,
+                        refreshToken: stored.refreshToken,
+                        expiresAt: stored.expiresAt,
+                        profileId: stored.profileId ?? connection.credentials?.profileId,
                     }
                 }
             } catch (err) {
@@ -177,7 +174,22 @@ async function loadDriver(platform, credentials, connection) {
             }
         }
 
-        return driver
+        // The sync route receives client connections with their credentials stripped
+        // (src/api/connection.ts), so for a self-hosted backend the stored bundle is the
+        // only source of the instance URL. Build the driver after reading it: a driver
+        // without baseUrl targets the public api.nuvio.tv, which rejects the self-hosted
+        // access token copied above with a 401.
+        const baseUrl = credentials.baseUrl || stored?.baseUrl || undefined
+        const publishableKey = credentials.publishableKey || stored?.publishableKey || undefined
+        if (connection && baseUrl) {
+            connection.credentials = {
+                ...connection.credentials,
+                baseUrl,
+                ...(publishableKey ? { publishableKey } : {}),
+            }
+        }
+
+        return createNuvioDriver({ baseUrl, publishableKey })
     }
     if (platform === 'realstream') {
         const { createRealStreamDriver } = await import('./realstream-driver.js')
